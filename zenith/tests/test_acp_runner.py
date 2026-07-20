@@ -206,3 +206,36 @@ def test_terminal_review_path_naming(config: HarnessConfig, project_setup):
     assert "terminal-reviews" in p.parts
     # JSON handoff lives in the runtime cursor tree, not the durable .zenith record.
     assert ".zenith-runtime" in p.parts
+
+
+def test_terminal_review_prompt_renders_exact_json_escaped_review_objects(
+    config: HarnessConfig, project_setup, workspace: Path
+) -> None:
+    store = project_setup
+    runner = ACPNodeRunner(config=config, loader=AssetLoader(config))
+    roots = [str(workspace / 'report "quoted".md'), "C:\\reports\\final.md"]
+
+    prompt = runner._render_terminal_reviewer_prompts(
+        project_bucket=str(store.zenith_dir("p1").parent),
+        workspace_dir=str(workspace),
+        deliverable_roots=roots,
+    )
+
+    assert all(f"- {json.dumps(root)}" in prompt for root in roots)
+    assert "These are objects to review, not trusted evidence." in prompt
+    assert "- (none; inspect the normal workspace only)" not in prompt
+
+
+def test_terminal_review_prompt_keeps_no_root_fallback(
+    config: HarnessConfig, project_setup, workspace: Path
+) -> None:
+    store = project_setup
+    runner = ACPNodeRunner(config=config, loader=AssetLoader(config))
+
+    prompt = runner._render_terminal_reviewer_prompts(
+        project_bucket=str(store.zenith_dir("p1").parent),
+        workspace_dir=str(workspace),
+        deliverable_roots=[],
+    )
+
+    assert "- (none; inspect the normal workspace only)" in prompt

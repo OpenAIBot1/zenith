@@ -736,7 +736,9 @@ class MissionCoordinator:
                 mid,
                 TerminalReviewConfig(deliverable_roots=resolved_roots),
             )
-        spawn_ts = utc_now_filesafe()
+        spawn_ts = self.store.allocate_terminal_review_spawn_ts(
+            self.project_id, mid, utc_now_filesafe()
+        )
         try:
             report = self.terminal_reviewer.review(self.project_id, mid, spawn_ts)
         except Exception as exc:  # noqa: BLE001

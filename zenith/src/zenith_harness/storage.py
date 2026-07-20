@@ -629,6 +629,20 @@ class ProjectStore:
         """Agent-readable markdown mirror."""
         return self.terminal_reviews_dir(project_id, mission_id) / f"{spawn_ts}.md"
 
+    def allocate_terminal_review_spawn_ts(
+        self, project_id: str, mission_id: str, base: str
+    ) -> str:
+        """Return an unused review artifact stem without overwriting either mirror."""
+        candidate = base
+        suffix = 0
+        while (
+            self.terminal_review_path(project_id, mission_id, candidate).exists()
+            or self.terminal_review_report_path(project_id, mission_id, candidate).exists()
+        ):
+            suffix += 1
+            candidate = f"{base}-{suffix:04d}"
+        return candidate
+
     def terminal_review_config_path(self, project_id: str, mission_id: str) -> Path:
         return self.mission_runtime_dir(project_id, mission_id) / "terminal-review-config.json"
 

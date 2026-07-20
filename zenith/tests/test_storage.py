@@ -448,6 +448,130 @@ class TestTerminalReviews:
                 "p1", "mission-001", [str(bad_name)]
             )
 
+    @pytest.mark.parametrize(
+        "path_key",
+        [
+            "mission",
+            "runtime",
+            "decisions",
+            "memory",
+            "contract",
+            "attempts",
+            "terminal-reviews",
+            "closeout",
+            "workspace",
+            "git",
+            "zenith",
+            "zenith-runtime",
+            "agents",
+            "claude",
+            "codex",
+            "agents-md",
+        ],
+    )
+    def test_every_forbidden_root_and_ancestor_is_rejected(
+        self, store: ProjectStore, workspace: Path, path_key: str
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        mission = store.mission_dir("p1", "mission-001")
+        zenith = store.zenith_dir("p1")
+        paths = {
+            "mission": mission,
+            "runtime": store.zenith_runtime_dir("p1"),
+            "decisions": zenith / "decisions",
+            "memory": zenith / "MEMORY.md",
+            "contract": mission / "contract",
+            "attempts": mission / "attempts",
+            "terminal-reviews": mission / "terminal-reviews",
+            "closeout": mission / "closeout.md",
+            "workspace": workspace,
+            "git": workspace / ".git",
+            "zenith": workspace / ".zenith",
+            "zenith-runtime": workspace / ".zenith-runtime",
+            "agents": workspace / ".agents",
+            "claude": workspace / ".claude",
+            "codex": workspace / ".codex",
+            "agents-md": workspace / "AGENTS.md",
+        }
+        target = paths[path_key]
+        if not target.exists() and not target.is_symlink():
+            if target.suffix:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("forbidden")
+            else:
+                target.mkdir(parents=True, exist_ok=True)
+
+        with pytest.raises(ValueError):
+            store.resolve_terminal_review_roots(
+                "p1", "mission-001", [str(target)]
+            )
+
+    @pytest.mark.parametrize("character", ["\n", "\r", "\t", "\x7f"])
+    def test_declared_roots_reject_all_shell_control_characters(
+        self, store: ProjectStore, workspace: Path, character: str
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        bad = f"evidence/report{character}suffix.md"
+        with pytest.raises(ValueError, match="control characters"):
+            store.resolve_terminal_review_roots("p1", "mission-001", [bad])
+
+    def test_declared_roots_reject_outside_nonexistent_and_broken_symlink(
+        self, store: ProjectStore, workspace: Path, tmp_path: Path
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        outside = tmp_path / "outside.md"
+        outside.write_text("outside")
+        missing = workspace / "missing.md"
+        broken = workspace / "broken-link"
+        broken.symlink_to(workspace / "missing-target")
+
+        with pytest.raises(ValueError, match="must be inside"):
+            store.resolve_terminal_review_roots(
+                "p1", "mission-001", [str(outside)]
+            )
+        for path in (missing, broken):
+            with pytest.raises(ValueError, match="does not exist"):
+                store.resolve_terminal_review_roots(
+                    "p1", "mission-001", [str(path)]
+                )
+
+    def test_declared_roots_are_deduplicated_and_sorted(
+        self, store: ProjectStore, workspace: Path
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        first = workspace / "a.md"
+        second = workspace / "b.md"
+        first.write_text("a")
+        second.write_text("b")
+
+        roots = store.resolve_terminal_review_roots(
+            "p1", "mission-001", [str(second), "a.md", str(first)]
+        )
+        assert roots == sorted([str(first.resolve()), str(second.resolve())])
+
+    def test_review_timestamp_allocator_checks_json_and_markdown(
+        self, store: ProjectStore, workspace: Path
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        base = "2026-07-20T12-00-00Z"
+        assert store.allocate_terminal_review_spawn_ts(
+            "p1", "mission-001", base
+        ) == base
+        json_path = store.terminal_review_path("p1", "mission-001", base)
+        json_path.parent.mkdir(parents=True)
+        json_path.write_text("{}")
+        assert store.allocate_terminal_review_spawn_ts(
+            "p1", "mission-001", base
+        ) == f"{base}-0001"
+        md_path = store.terminal_review_report_path(
+            "p1", "mission-001", f"{base}-0001"
+        )
+        md_path.parent.mkdir(parents=True)
+        md_path.write_text("review")
+        assert store.allocate_terminal_review_spawn_ts(
+            "p1", "mission-001", base
+        ) == f"{base}-0002"
+
 
 class TestSeal:
     def test_writes_closeout(
