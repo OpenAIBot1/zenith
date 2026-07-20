@@ -29,4 +29,20 @@ jobs:
       - name: Type-check (mypy)
         run: uv run mypy src
       - name: Test (pytest)
+        if: matrix.python-version != '3.13'
         run: uv run pytest -q
+      - name: Test with branch coverage (pytest)
+        if: matrix.python-version == '3.13'
+        run: >-
+          uv run pytest -q
+          --cov=zenith_harness
+          --cov-branch
+          --cov-report=term-missing
+          --cov-report=json:coverage.json
+      - name: Upload Python 3.13 coverage
+        if: always() && matrix.python-version == '3.13'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py313
+          path: zenith/coverage.json
+          if-no-files-found: warn
