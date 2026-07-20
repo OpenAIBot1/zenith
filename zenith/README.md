@@ -68,6 +68,19 @@ First read .codex/orchestrator_prompt.md and treat it as your primary role, then
 <your instruction or query>
 ```
 
+### Refresh prompts after upgrading
+
+Zenith-managed prompt sections update safely when you rerun `zenith init`. To refresh
+existing Claude, Codex, and Hermes prompts without changing provider configuration:
+
+```bash
+uv run zenith refresh-prompts --workspace-dir /path/to/your-app
+```
+
+Text outside the managed section is preserved. If Zenith detects edits inside that
+section or an unknown legacy prompt, it leaves the file untouched and exits non-zero.
+Review the file first, then use `--force` to create a timestamped backup and replace it.
+
 ## Development
 
 ```bash

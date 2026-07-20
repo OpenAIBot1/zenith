@@ -108,6 +108,19 @@ First read .claude/orchestrator_prompt.md and treat it as your primary role, the
 <your instruction or query>
 ```
 
+### Refresh prompts after upgrading
+
+Rerunning `zenith init` safely refreshes Zenith-managed prompt sections. To update
+existing Claude, Codex, and Hermes prompts without touching provider configuration:
+
+```bash
+uv run zenith refresh-prompts --workspace-dir /path/to/your-app
+```
+
+User text outside the managed section is preserved. Modified managed sections and
+unknown legacy prompts are skipped; after reviewing them, use `--force` to create a
+timestamped backup and install the current bundled prompt.
+
 ## How Zenith Works
 
 <p align="center">

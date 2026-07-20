@@ -11,12 +11,14 @@ from .assets import AssetLoader, iter_skill_directories
 from .config import VALID_REASONING_EFFORTS, HarnessConfig
 from .envelope import render_task_list
 from .providers import (
+    PROVIDERS,
     ProviderDefinition,
     ProviderSelection,
     default_worker_provider_name,
     get_provider,
     provider_names_for_role,
 )
+from .prompt_manager import PromptUpdateResult, update_orchestrator_prompt
 from .storage import ProjectStore
 
 RUNTIME_ENV_FORWARD_ALLOWLIST = (
@@ -149,6 +151,43 @@ def init(
         "`start_project(brief, workspace_dir)` call."
     )
     _echo_next_steps(selection.orchestrator)
+
+
+# ---------------------------------------------------------------------------
+# refresh-prompts
+# ---------------------------------------------------------------------------
+
+
+@cli.command("refresh-prompts")
+@click.option("--workspace-dir", "workspace_dir", type=click.Path(exists=True), default=".")
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Back up and replace modified, malformed, or unknown legacy prompts.",
+)
+def refresh_prompts(workspace_dir: str, force: bool) -> None:
+    """Refresh existing provider orchestrator prompts without changing setup."""
+    workspace = Path(workspace_dir).resolve()
+    loader = AssetLoader(HarnessConfig.discover())
+    bundled = loader.load_prompt_file("orchestrator", "system_prompt.md")
+    results: list[PromptUpdateResult] = []
+    for provider in PROVIDERS.values():
+        relative = provider.orchestrator_prompt_output_path
+        if relative is None:
+            continue
+        path = workspace / relative
+        if not path.exists():
+            continue
+        result = update_orchestrator_prompt(path, bundled, force=force)
+        results.append(result)
+        _echo_prompt_result(result)
+
+    if not results:
+        raise click.ClickException(
+            "No existing orchestrator prompts found; run `zenith init` first."
+        )
+    if any(result.status == "skipped" for result in results):
+        raise click.exceptions.Exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -462,11 +501,15 @@ def _setup_provider_assets(
         click.echo(f"Installed bundled skills to {dest}")
     if provider.orchestrator_prompt_output_path:
         path = workspace / provider.orchestrator_prompt_output_path
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            body = loader.load_prompt_file("orchestrator", "system_prompt.md")
-            path.write_text(body, encoding="utf-8")
-            click.echo(f"Created {path}")
+        body = loader.load_prompt_file("orchestrator", "system_prompt.md")
+        _echo_prompt_result(update_orchestrator_prompt(path, body))
+
+
+def _echo_prompt_result(result: PromptUpdateResult) -> None:
+    message = f"Prompt {result.status}: {result.path} — {result.detail}"
+    click.echo(message, err=result.status == "skipped")
+    if result.backup_path is not None:
+        click.echo(f"Prompt backup: {result.backup_path}")
 
 
 def _copy_provider_agents(loader: AssetLoader, target: Path, provider_name: str) -> None:

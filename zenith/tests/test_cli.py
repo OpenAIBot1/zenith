@@ -9,6 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from zenith_harness.cli import cli
+from zenith_harness.prompt_manager import MANAGED_BEGIN_PREFIX, MANAGED_END
 
 
 @pytest.fixture
@@ -57,6 +58,9 @@ class TestInit:
         server = mcp["mcpServers"]["zenith"]
         assert server["command"] == "uv"
         assert server["args"] == _expected_mcp_server_args()
+        prompt = (workspace / ".claude" / "orchestrator_prompt.md").read_text()
+        assert MANAGED_BEGIN_PREFIX in prompt
+        assert MANAGED_END in prompt
 
     def test_init_does_not_touch_gitignore(
         self, runner: CliRunner, workspace: Path, env: dict[str, str]
@@ -73,13 +77,20 @@ class TestInit:
     def test_idempotent(
         self, runner: CliRunner, workspace: Path, env: dict[str, str]
     ) -> None:
+        prompt_path = workspace / ".claude" / "orchestrator_prompt.md"
+        first_prompt: bytes | None = None
         for _ in range(2):
             r = runner.invoke(
                 cli, ["init", "--workspace-dir", str(workspace), "--agent", "claude"]
             )
             assert r.exit_code == 0, r.output
+            if first_prompt is None:
+                first_prompt = prompt_path.read_bytes()
+            else:
+                assert prompt_path.read_bytes() == first_prompt
         # .mcp.json preserved across reruns.
         assert (workspace / ".mcp.json").exists()
+        assert "Prompt unchanged" in r.output
 
     def test_codex_writes_codex_config(
         self, runner: CliRunner, workspace: Path, env: dict[str, str]
@@ -248,6 +259,88 @@ class TestInit:
         assert mcp_env["ANTHROPIC_MODEL"] == "glm-5.2[1m]"
         assert mcp_env["ZAI_API_KEY"] == "zai-test-key"
         assert "DATABASE_URL" not in mcp_env
+
+
+class TestRefreshPrompts:
+    def test_init_preserves_custom_prompt_and_still_succeeds(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        path = workspace / ".codex" / "orchestrator_prompt.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("custom prompt\n")
+
+        result = runner.invoke(
+            cli, ["init", "--workspace-dir", str(workspace), "--agent", "codex"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Prompt skipped" in result.output
+        assert path.read_text() == "custom prompt\n"
+
+    def test_refreshes_every_existing_provider_prompt(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        for provider in ("claude", "codex", "hermes"):
+            result = runner.invoke(
+                cli,
+                ["init", "--workspace-dir", str(workspace), "--agent", provider],
+            )
+            assert result.exit_code == 0, result.output
+
+        result = runner.invoke(
+            cli, ["refresh-prompts", "--workspace-dir", str(workspace)]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert result.output.count("Prompt unchanged") == 3
+        for provider in ("claude", "codex", "hermes"):
+            prompt = (workspace / f".{provider}" / "orchestrator_prompt.md").read_text()
+            assert MANAGED_BEGIN_PREFIX in prompt
+            assert "deliverable_roots" in prompt
+
+    def test_unknown_prompt_is_preserved_and_returns_nonzero(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        path = workspace / ".codex" / "orchestrator_prompt.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("custom prompt\n")
+
+        result = runner.invoke(
+            cli, ["refresh-prompts", "--workspace-dir", str(workspace)]
+        )
+
+        assert result.exit_code == 1
+        assert "Prompt skipped" in result.output
+        assert path.read_text() == "custom prompt\n"
+
+    def test_force_backs_up_and_replaces_unknown_prompt(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        path = workspace / ".codex" / "orchestrator_prompt.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("custom prompt\n")
+
+        result = runner.invoke(
+            cli,
+            ["refresh-prompts", "--workspace-dir", str(workspace), "--force"],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Prompt updated" in result.output
+        backups = list(path.parent.glob("orchestrator_prompt.md.bak.*"))
+        assert len(backups) == 1
+        assert backups[0].read_text() == "custom prompt\n"
+        assert MANAGED_BEGIN_PREFIX in path.read_text()
+
+    def test_no_existing_prompt_explains_init_requirement(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        result = runner.invoke(
+            cli, ["refresh-prompts", "--workspace-dir", str(workspace)]
+        )
+
+        assert result.exit_code != 0
+        assert "run `zenith init` first" in result.output
 
 
 class TestListProjects:
