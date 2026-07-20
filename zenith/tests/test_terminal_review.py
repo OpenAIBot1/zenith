@@ -110,8 +110,13 @@ class TestCleanReview:
         )
         env = controller.advance_project(pid)
         assert env.state.state == "mission_running"
-        env = controller.end_mission(pid)
+        report = controller.store.mission_dir(pid, "mission-001") / "evidence" / "report.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("final report")
+        env = controller.end_mission(pid, [str(report)])
         assert env.state.state == "done"
+        config = controller.store.load_terminal_review_config(pid, "mission-001")
+        assert config.deliverable_roots == [str(report.resolve())]
         # Closeout written
         closeout = controller.store.mission_dir(pid, "mission-001") / "closeout.md"
         assert closeout.exists()

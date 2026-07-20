@@ -33,6 +33,7 @@ from .models import (
     ProjectState,
     TaskList,
     TaskStateFile,
+    TerminalReviewConfig,
     TerminalReviewHandoff,
     ValidateHandoff,
     WorkHandoff,
@@ -73,6 +74,14 @@ def atomic_write_json(path: str | Path, payload: object) -> None:
     atomic_write_text(
         path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     )
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
 
 
 def attempt_to_markdown(handoff: WorkHandoff | ValidateHandoff) -> str:
@@ -619,6 +628,91 @@ class ProjectStore:
     ) -> Path:
         """Agent-readable markdown mirror."""
         return self.terminal_reviews_dir(project_id, mission_id) / f"{spawn_ts}.md"
+
+    def terminal_review_config_path(self, project_id: str, mission_id: str) -> Path:
+        return self.mission_runtime_dir(project_id, mission_id) / "terminal-review-config.json"
+
+    def load_terminal_review_config(
+        self, project_id: str, mission_id: str
+    ) -> TerminalReviewConfig:
+        path = self.terminal_review_config_path(project_id, mission_id)
+        if not path.exists():
+            return TerminalReviewConfig()
+        return TerminalReviewConfig.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save_terminal_review_config(
+        self, project_id: str, mission_id: str, config: TerminalReviewConfig
+    ) -> Path:
+        path = self.terminal_review_config_path(project_id, mission_id)
+        atomic_write_json(path, config.model_dump(mode="json"))
+        return path
+
+    def resolve_terminal_review_roots(
+        self, project_id: str, mission_id: str, roots: list[str]
+    ) -> list[str]:
+        workspace = self.workspace_dir(project_id).resolve()
+        mission = self.mission_dir(project_id, mission_id).resolve()
+        runtime = self.zenith_runtime_dir(project_id).resolve()
+        forbidden = [
+            (runtime, "mission"),
+            (self.zenith_dir(project_id).resolve() / "decisions", "mission"),
+            (self.zenith_dir(project_id).resolve() / "MEMORY.md", "mission"),
+            (mission / "contract", "mission"),
+            (mission / "attempts", "mission"),
+            (mission / "terminal-reviews", "mission"),
+            (mission / "closeout.md", "mission"),
+            (workspace / ".git", "workspace"),
+            (workspace / ".zenith", "workspace"),
+            (workspace / ".zenith-runtime", "workspace"),
+            (workspace / ".agents", "workspace"),
+            (workspace / ".claude", "workspace"),
+            (workspace / ".codex", "workspace"),
+            (workspace / "AGENTS.md", "workspace"),
+        ]
+        resolved: list[str] = []
+        for raw in roots:
+            if any(ord(char) < 32 or ord(char) == 127 for char in raw):
+                raise ValueError("terminal-review deliverable path contains control characters")
+            candidate = Path(raw).expanduser()
+            if not candidate.is_absolute():
+                candidate = workspace / candidate
+            try:
+                target = candidate.resolve(strict=True)
+            except FileNotFoundError as exc:
+                raise ValueError(f"terminal-review deliverable does not exist: {raw}") from exc
+            if not (_is_relative_to(target, workspace) or _is_relative_to(target, mission)):
+                raise ValueError(
+                    "terminal-review deliverable must be inside the workspace or current "
+                    f"mission: {raw}"
+                )
+            for item, label in forbidden:
+                if (
+                    target == item
+                    or _is_relative_to(target, item)
+                    or (target.is_dir() and _is_relative_to(item, target))
+                ):
+                    raise ValueError(
+                        f"terminal-review deliverable is a forbidden {label} artifact: {raw}"
+                    )
+            if target.is_dir():
+                for nested in target.rglob("*"):
+                    if not nested.is_symlink():
+                        continue
+                    try:
+                        link_target = nested.resolve(strict=True)
+                    except FileNotFoundError as exc:
+                        raise ValueError(
+                            f"terminal-review deliverable contains a broken symlink: {nested}"
+                        ) from exc
+                    if not _is_relative_to(link_target, target):
+                        raise ValueError(
+                            "terminal-review deliverable contains a symlink outside its "
+                            f"declared root: {nested}"
+                        )
+            value = str(target)
+            if value not in resolved:
+                resolved.append(value)
+        return sorted(resolved)
 
     def save_terminal_review(
         self,

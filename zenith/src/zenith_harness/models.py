@@ -347,6 +347,14 @@ class TerminalReviewHandoff(BaseModel):
     report: str = ""
 
 
+class TerminalReviewConfig(BaseModel):
+    """Explicit artifacts allowed as objects of independent closure review."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deliverable_roots: list[str] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # On-disk runtime cursors (HARNESS bucket; orchestrator-internal)
 # ---------------------------------------------------------------------------
@@ -462,6 +470,7 @@ __all__ = [
     "ValidationItem",
     "ValidateHandoff",
     "TerminalReviewHandoff",
+    "TerminalReviewConfig",
     "TaskStateEntry",
     "TaskStateFile",
     "ContractStateEntry",

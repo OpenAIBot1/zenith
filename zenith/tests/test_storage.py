@@ -12,6 +12,7 @@ from zenith_harness.models import (
     Task,
     TaskList,
     TaskStateFile,
+    TerminalReviewConfig,
     TerminalReviewHandoff,
     ValidateHandoff,
     ValidationItem,
@@ -405,6 +406,47 @@ class TestTerminalReviews:
         assert store.mission_runtime_dir("p1", "mission-001") in json_path.parents
         assert store.mission_dir("p1", "mission-001") not in json_path.parents
         assert json_path.suffix == ".json"
+
+    def test_declared_roots_are_narrow_and_persisted(
+        self, store: ProjectStore, workspace: Path
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        mission = store.mission_dir("p1", "mission-001")
+        report = mission / "evidence" / "report.md"
+        report.parent.mkdir(parents=True)
+        report.write_text("report")
+
+        roots = store.resolve_terminal_review_roots(
+            "p1", "mission-001", [str(report)]
+        )
+        config = TerminalReviewConfig(deliverable_roots=roots)
+        store.save_terminal_review_config("p1", "mission-001", config)
+        assert store.load_terminal_review_config("p1", "mission-001") == config
+
+        with pytest.raises(ValueError, match="forbidden mission artifact"):
+            store.resolve_terminal_review_roots("p1", "mission-001", [str(mission)])
+        with pytest.raises(ValueError, match="forbidden workspace artifact"):
+            store.resolve_terminal_review_roots("p1", "mission-001", [str(workspace)])
+
+    def test_declared_roots_reject_escaping_or_injecting_paths(
+        self, store: ProjectStore, workspace: Path
+    ) -> None:
+        store.create_project("brief", workspace, project_id="p1")
+        mission = store.mission_dir("p1", "mission-001")
+        report_dir = mission / "evidence" / "report"
+        report_dir.mkdir(parents=True)
+        (report_dir / "escape").symlink_to(store.zenith_dir("p1") / "MEMORY.md")
+        with pytest.raises(ValueError, match="symlink outside"):
+            store.resolve_terminal_review_roots(
+                "p1", "mission-001", [str(report_dir)]
+            )
+
+        bad_name = mission / "evidence" / "report\ninjected.md"
+        bad_name.write_text("report")
+        with pytest.raises(ValueError, match="control characters"):
+            store.resolve_terminal_review_roots(
+                "p1", "mission-001", [str(bad_name)]
+            )
 
 
 class TestSeal:
