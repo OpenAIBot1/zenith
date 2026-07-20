@@ -176,7 +176,7 @@ def refresh_prompts(workspace_dir: str, force: bool) -> None:
         if relative is None:
             continue
         path = workspace / relative
-        if not path.exists():
+        if not path.exists() and not path.is_symlink():
             continue
         result = update_orchestrator_prompt(path, bundled, force=force)
         results.append(result)

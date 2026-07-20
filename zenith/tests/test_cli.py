@@ -9,7 +9,12 @@ import pytest
 from click.testing import CliRunner
 
 from zenith_harness.cli import cli
-from zenith_harness.prompt_manager import MANAGED_BEGIN_PREFIX, MANAGED_END
+from zenith_harness.prompt_manager import (
+    MANAGED_BEGIN_PREFIX,
+    MANAGED_END,
+    prompt_sha256,
+    render_managed_prompt,
+)
 
 
 @pytest.fixture
@@ -341,6 +346,106 @@ class TestRefreshPrompts:
 
         assert result.exit_code != 0
         assert "run `zenith init` first" in result.output
+
+    def test_exact_pre_managed_prompt_migrates_then_is_unchanged(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        bundled_path = (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "zenith_harness"
+            / "bundled"
+            / "prompts"
+            / "orchestrator"
+            / "system_prompt.md"
+        )
+        current = bundled_path.read_text()
+        legacy = current.replace(
+            "`end_mission` requests the runtime closure path and terminal review. It is not a replacement for planning, validation, gates, evidence review, or attention handling. If the final product/report lives outside the normal workspace, pass only its exact file or narrow directory in `deliverable_roots`; never declare a mission root or history bucket.",
+            "`end_mission` requests the runtime closure path and terminal review. It is not a replacement for planning, validation, gates, evidence review, or attention handling.",
+        ).replace(
+            "- `end_mission(project_id, deliverable_roots=None)`: request runtime closure and terminal review only after work is quiescent and evidence supports closure; declare exact final artifacts when needed.",
+            "- `end_mission(project_id)`: request runtime closure and terminal review only after work is quiescent and evidence supports closure.",
+        )
+        assert prompt_sha256(legacy) == (
+            "cbaa2abcf7974792ec7681704abeb557249becb72c090eadaa7c56a4c17ab62b"
+        )
+        path = workspace / ".codex" / "orchestrator_prompt.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(legacy)
+
+        migrated = runner.invoke(
+            cli, ["refresh-prompts", "--workspace-dir", str(workspace)]
+        )
+        unchanged = runner.invoke(
+            cli, ["refresh-prompts", "--workspace-dir", str(workspace)]
+        )
+
+        assert migrated.exit_code == 0, migrated.output
+        assert "Prompt migrated" in migrated.output
+        assert unchanged.exit_code == 0, unchanged.output
+        assert "Prompt unchanged" in unchanged.output
+
+    def test_mixed_provider_refresh_preserves_unrelated_state(
+        self, runner: CliRunner, workspace: Path, env: dict[str, str]
+    ) -> None:
+        claude_prompt = workspace / ".claude" / "orchestrator_prompt.md"
+        codex_prompt = workspace / ".codex" / "orchestrator_prompt.md"
+        hermes_prompt = workspace / ".hermes" / "orchestrator_prompt.md"
+        claude_prompt.parent.mkdir(parents=True)
+        codex_prompt.parent.mkdir(parents=True)
+        claude_prompt.write_text(render_managed_prompt("stale bundled prompt"))
+        codex_prompt.write_text("custom prompt\n")
+
+        sentinels = {
+            workspace / ".mcp.json": b'{"mcpServers":{"keep":{}}}\n',
+            workspace / ".codex" / "config.toml": b"model = 'keep'\n",
+            workspace / ".claude" / "agents" / "keep.md": b"agent\n",
+            workspace / ".agents" / "skills" / "keep" / "SKILL.md": b"skill\n",
+            workspace / ".zenith-runtime" / "state.json": b'{"state":"keep"}\n',
+        }
+        for path, content in sentinels.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        result = runner.invoke(
+            cli, ["refresh-prompts", "--workspace-dir", str(workspace)]
+        )
+
+        assert result.exit_code == 1
+        assert "Prompt updated" in result.output
+        assert "Prompt skipped" in result.output
+        assert "stale bundled prompt" not in claude_prompt.read_text()
+        assert codex_prompt.read_text() == "custom prompt\n"
+        assert not hermes_prompt.exists()
+        for path, content in sentinels.items():
+            assert path.read_bytes() == content
+
+    @pytest.mark.parametrize("dangling", [False, True])
+    def test_refresh_skips_prompt_symlinks_even_with_force(
+        self,
+        runner: CliRunner,
+        workspace: Path,
+        env: dict[str, str],
+        dangling: bool,
+    ) -> None:
+        target = workspace / "target.md"
+        if not dangling:
+            target.write_text("target prompt\n")
+        path = workspace / ".codex" / "orchestrator_prompt.md"
+        path.parent.mkdir(parents=True)
+        path.symlink_to(target)
+
+        result = runner.invoke(
+            cli,
+            ["refresh-prompts", "--workspace-dir", str(workspace), "--force"],
+        )
+
+        assert result.exit_code == 1
+        assert "Prompt skipped" in result.output
+        assert path.is_symlink()
+        if not dangling:
+            assert target.read_text() == "target prompt\n"
 
 
 class TestListProjects:

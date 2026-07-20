@@ -56,6 +56,8 @@ def normalize_prompt_body(content: str) -> str:
 
 
 def render_managed_prompt(content: str) -> str:
+    if MANAGED_BEGIN_PREFIX in content or MANAGED_END in content:
+        raise ValueError("bundled prompt body contains a reserved managed marker")
     body = normalize_prompt_body(content)
     digest = prompt_sha256(body)
     return (
@@ -75,6 +77,13 @@ def update_orchestrator_prompt(
     managed_content = render_managed_prompt(bundled_content)
     new_body = normalize_prompt_body(bundled_content)
     new_hash = prompt_sha256(new_body)
+
+    if path.is_symlink():
+        return PromptUpdateResult(
+            path,
+            "skipped",
+            "prompt path is a symlink and will not be replaced automatically",
+        )
 
     if not path.exists():
         _atomic_write(path, managed_content)

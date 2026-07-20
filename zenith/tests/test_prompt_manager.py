@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import stat
 from pathlib import Path
+
+import pytest
 
 from zenith_harness.prompt_manager import (
     MANAGED_BEGIN_PREFIX,
@@ -131,3 +134,144 @@ def test_current_unmarked_bundled_prompt_migrates(tmp_path: Path) -> None:
     result = update_orchestrator_prompt(path, "current prompt\n")
 
     assert result.status == "migrated"
+
+
+@pytest.mark.parametrize("marker", [MANAGED_BEGIN_PREFIX, MANAGED_END])
+def test_bundled_prompt_rejects_reserved_markers(marker: str) -> None:
+    with pytest.raises(ValueError, match="reserved managed marker"):
+        render_managed_prompt(f"safe text\n{marker}\n")
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_prompt_symlink_is_always_skipped(
+    tmp_path: Path, dangling: bool
+) -> None:
+    target = tmp_path / "target.md"
+    if not dangling:
+        target.write_text("target prompt\n")
+    path = tmp_path / "orchestrator_prompt.md"
+    path.symlink_to(target)
+
+    result = update_orchestrator_prompt(path, "current prompt", force=True)
+
+    assert result.status == "skipped"
+    assert "symlink" in result.detail
+    assert path.is_symlink()
+    if not dangling:
+        assert target.read_text() == "target prompt\n"
+    assert not list(tmp_path.glob("*.bak.*"))
+
+
+def test_invalid_utf8_is_preserved_or_force_backed_up(tmp_path: Path) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    original = b"\xff\xfeuser prompt"
+    path.write_bytes(original)
+
+    skipped = update_orchestrator_prompt(path, "current prompt")
+    assert skipped.status == "skipped"
+    assert path.read_bytes() == original
+
+    forced = update_orchestrator_prompt(path, "current prompt", force=True)
+    assert forced.status == "updated"
+    assert forced.backup_path is not None
+    assert forced.backup_path.read_bytes() == original
+    assert path.read_text() == render_managed_prompt("current prompt")
+
+
+def test_unsupported_schema_is_preserved_or_force_backed_up(tmp_path: Path) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    original = render_managed_prompt("old prompt").replace("schema=1", "schema=999")
+    path.write_text(original)
+
+    skipped = update_orchestrator_prompt(path, "current prompt")
+    assert skipped.status == "skipped"
+    assert "unsupported managed prompt schema 999" in skipped.detail
+    assert path.read_text() == original
+
+    forced = update_orchestrator_prompt(path, "current prompt", force=True)
+    assert forced.status == "updated"
+    assert forced.backup_path is not None
+    assert forced.backup_path.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"{MANAGED_BEGIN_PREFIX} schema=1 sha256={'0' * 64} -->\nbody\n",
+        f"body\n{MANAGED_END}\n",
+        (
+            f"{MANAGED_END}\n"
+            f"{MANAGED_BEGIN_PREFIX} schema=1 sha256={'0' * 64} -->\nbody\n"
+        ),
+        f"{MANAGED_BEGIN_PREFIX}\nbody\n{MANAGED_END}\n",
+        render_managed_prompt("one") + render_managed_prompt("two"),
+    ],
+    ids=["missing-end", "missing-begin", "reversed", "malformed", "duplicated"],
+)
+def test_marker_shape_errors_are_preserved(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    path.write_text(content)
+
+    result = update_orchestrator_prompt(path, "current prompt")
+
+    assert result.status == "skipped"
+    assert path.read_text() == content
+
+
+def test_refresh_preserves_read_only_file_mode(tmp_path: Path) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    path.write_text(render_managed_prompt("old prompt"))
+    path.chmod(0o444)
+
+    result = update_orchestrator_prompt(path, "current prompt")
+
+    assert result.status == "updated"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o444
+
+
+def test_repeated_forced_replacements_create_distinct_backups(tmp_path: Path) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    path.write_text("first custom prompt\n")
+    first = update_orchestrator_prompt(path, "current prompt", force=True)
+    path.write_text("second custom prompt\n")
+    second = update_orchestrator_prompt(path, "current prompt", force=True)
+
+    assert first.backup_path is not None and second.backup_path is not None
+    assert first.backup_path != second.backup_path
+    assert first.backup_path.read_text() == "first custom prompt\n"
+    assert second.backup_path.read_text() == "second custom prompt\n"
+
+
+def test_backup_failure_leaves_original_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    original = b"custom prompt\n"
+    path.write_bytes(original)
+
+    def fail_copy(source: Path, destination: Path) -> None:
+        raise OSError("backup failed")
+
+    monkeypatch.setattr("zenith_harness.prompt_manager.shutil.copy2", fail_copy)
+    with pytest.raises(OSError, match="backup failed"):
+        update_orchestrator_prompt(path, "current prompt", force=True)
+
+    assert path.read_bytes() == original
+
+
+def test_atomic_replace_failure_leaves_original_and_removes_temporary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "orchestrator_prompt.md"
+    original = render_managed_prompt("old prompt").encode()
+    path.write_bytes(original)
+
+    def fail_replace(source: Path, destination: Path) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("zenith_harness.prompt_manager.os.replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        update_orchestrator_prompt(path, "current prompt")
+
+    assert path.read_bytes() == original
+    assert not (tmp_path / ".orchestrator_prompt.md.tmp").exists()
